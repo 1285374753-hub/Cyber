@@ -237,14 +237,14 @@
                 this.ctx = new (window.AudioContext || window.webkitAudioContext)(); 
                 
                 this.compressor = this.ctx.createDynamicsCompressor();
-                this.compressor.threshold.setValueAtTime(-15, this.ctx.currentTime);
-                this.compressor.knee.setValueAtTime(10, this.ctx.currentTime);
-                this.compressor.ratio.setValueAtTime(12, this.ctx.currentTime);
-                this.compressor.attack.setValueAtTime(0, this.ctx.currentTime);
-                this.compressor.release.setValueAtTime(0.2, this.ctx.currentTime);
+                this.compressor.threshold.setValueAtTime(-20, this.ctx.currentTime);
+                this.compressor.knee.setValueAtTime(5, this.ctx.currentTime);
+                this.compressor.ratio.setValueAtTime(8, this.ctx.currentTime);
+                this.compressor.attack.setValueAtTime(0.005, this.ctx.currentTime);
+                this.compressor.release.setValueAtTime(0.1, this.ctx.currentTime);
 
                 this.masterGain = this.ctx.createGain();
-                this.masterGain.gain.value = 0.6; 
+                this.masterGain.gain.value = 0.45; // 整体音量轻微下调，防刺耳
 
                 this.compressor.connect(this.masterGain);
                 this.masterGain.connect(this.ctx.destination);
@@ -259,89 +259,165 @@
         getPitchMult() { 
             let now = Date.now(); 
             if (now - this.lastHitTime > 1500) this.pitchStreak = 0; 
-            else this.pitchStreak = Math.min(this.pitchStreak + 1, 20); 
+            else this.pitchStreak = Math.min(this.pitchStreak + 1, 25); 
             this.lastHitTime = now; 
-            return 1 + this.pitchStreak * 0.04; 
+            return 1 + this.pitchStreak * 0.02; // 音调爬升更平缓
         },
-        playTone(freq, type, duration, vol = 0.1, slideFreq = null) { 
-            if (!this.ctx) return; 
-            try { 
-                let osc = this.ctx.createOscillator(); 
-                let gain = this.ctx.createGain(); 
-                osc.type = type; 
-                osc.frequency.setValueAtTime(freq, this.ctx.currentTime); 
-                if (slideFreq) osc.frequency.exponentialRampToValueAtTime(slideFreq, this.ctx.currentTime + duration); 
-                
-                gain.gain.setValueAtTime(vol, this.ctx.currentTime); 
-                gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + duration); 
-                
-                osc.connect(gain); 
-                gain.connect(this.compressor); 
-                
-                osc.start(); 
-                osc.stop(this.ctx.currentTime + duration); 
-            } catch(e) {} 
+        playTone(freq, type, duration, vol = 0.1, slideFreq = null) {
+            if (!this.ctx) return;
+            try {
+                let t = this.ctx.currentTime;
+                let osc = this.ctx.createOscillator();
+                let gain = this.ctx.createGain();
+                osc.type = type;
+                osc.frequency.setValueAtTime(freq, t);
+                if (slideFreq) osc.frequency.exponentialRampToValueAtTime(slideFreq, t + duration);
+
+                gain.gain.setValueAtTime(0, t);
+                gain.gain.linearRampToValueAtTime(vol, t + Math.min(0.02, duration/2)); // 柔和起音防爆音
+                gain.gain.exponentialRampToValueAtTime(0.001, t + duration);
+
+                osc.connect(gain);
+                gain.connect(this.compressor);
+
+                osc.start(t);
+                osc.stop(t + duration);
+            } catch(e) {}
         },
-        playNoise(duration, vol) { 
-            if (!this.ctx || !this.noiseBuffer) return; 
-            try { 
+        playNoise(duration, vol) {
+            if (!this.ctx || !this.noiseBuffer) return;
+            try {
+                let t = this.ctx.currentTime;
                 let noiseSource = this.ctx.createBufferSource();
                 noiseSource.buffer = this.noiseBuffer;
-                
-                let filter = this.ctx.createBiquadFilter(); 
-                filter.type = 'lowpass'; 
-                filter.frequency.value = 1000; 
-                
-                let gain = this.ctx.createGain(); 
-                gain.gain.setValueAtTime(vol, this.ctx.currentTime); 
-                gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + duration); 
-                
-                noiseSource.connect(filter); 
-                filter.connect(gain); 
-                gain.connect(this.compressor); 
-                
-                noiseSource.start(); 
-                noiseSource.stop(this.ctx.currentTime + duration);
-            } catch(e) {} 
+
+                let filter = this.ctx.createBiquadFilter();
+                filter.type = 'lowpass';
+                filter.frequency.setValueAtTime(1500, t); // 降低白噪声高频，更柔和
+                filter.frequency.exponentialRampToValueAtTime(200, t + duration);
+
+                let gain = this.ctx.createGain();
+                gain.gain.setValueAtTime(0, t);
+                gain.gain.linearRampToValueAtTime(vol, t + 0.02);
+                gain.gain.exponentialRampToValueAtTime(0.001, t + duration);
+
+                noiseSource.connect(filter);
+                filter.connect(gain);
+                gain.connect(this.compressor);
+
+                noiseSource.start(t);
+                noiseSource.stop(t + duration);
+            } catch(e) {}
+        },
+        _playSynth({ type = 'sine', type2 = null, freq = 440, slideFreq = null, slideTime = 0.1, dur = 0.1, vol = 0.1, detune = 0 }) {
+            if (!this.ctx) return;
+            try {
+                let t = this.ctx.currentTime;
+                let gain = this.ctx.createGain();
+
+                let playOsc = (oscType, f, dTune) => {
+                    let osc = this.ctx.createOscillator();
+                    osc.type = oscType;
+                    osc.frequency.setValueAtTime(f, t);
+                    if (dTune) osc.detune.value = dTune;
+                    if (slideFreq) osc.frequency.exponentialRampToValueAtTime(slideFreq, t + slideTime);
+                    osc.connect(gain);
+                    osc.start(t);
+                    osc.stop(t + dur);
+                };
+
+                playOsc(type, freq, 0);
+                if (type2) playOsc(type2, freq, detune);
+
+                gain.gain.setValueAtTime(0, t);
+                gain.gain.linearRampToValueAtTime(vol, t + 0.02); // 0.02s 的起音，消除"吧嗒"声
+                gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+                gain.connect(this.compressor);
+            } catch(e) {}
         },
         
+        // 柔和的弹跳声（正弦波为主，极低音量）
         bounce() { 
             let now = Date.now(); if(now - this.lastBounceTime < 30) return; this.lastBounceTime = now;
-            this.playTone((300 + Math.random()*100) * this.getPitchMult(), 'square', 0.08, 0.05); 
+            this._playSynth({ type: 'sine', freq: (250 + Math.random()*50) * this.getPitchMult(), dur: 0.1, vol: 0.04 }); 
         },
+        
+        // 柔和但有力的节点碰撞声
         boost() { 
             let now = Date.now(); if(now - this.lastSplitTime < 50) return; this.lastSplitTime = now;
-            this.playTone(600 * this.getPitchMult(), 'sine', 0.15, 0.1, 900 * this.getPitchMult()); 
+            let p = this.getPitchMult();
+            this._playSynth({ type: 'triangle', freq: 300 * p, slideFreq: 600 * p, slideTime: 0.15, dur: 0.15, vol: 0.06 });
         },
+        
+        // 分裂节点的轻微失真声
         split() { 
             let now = Date.now(); if(now - this.lastSplitTime < 50) return; this.lastSplitTime = now;
-            this.playTone(900 * this.getPitchMult(), 'square', 0.15, 0.1, 1500); 
+            let p = this.getPitchMult();
+            this._playSynth({ type: 'triangle', type2: 'square', freq: 500 * p, slideFreq: 250 * p, slideTime: 0.15, dur: 0.15, vol: 0.05, detune: 5 });
         },
+        
+        // 激光惩罚（保留锯齿波，但压低高频）
         laserZapped() { 
             let now = Date.now(); if(now - this.lastZapTime < 80) return; this.lastZapTime = now;
-            this.playNoise(0.3, 0.3); this.playTone(600, 'sawtooth', 0.3, 0.15, 100); 
+            this.playNoise(0.2, 0.15); 
+            this._playSynth({ type: 'triangle', type2: 'sawtooth', freq: 150, slideFreq: 50, slideTime: 0.3, dur: 0.3, vol: 0.1, detune: -15 });
         },
+
+        // --- 突出的奖励音效区 ---
+
+        // 进洞得分：华丽清脆的大三和弦琶音
         rewardGood(mult) { 
             let now = Date.now(); if(now - this.lastRewardGoodTime < 40) return; this.lastRewardGoodTime = now;
-            this.playTone(400 + Math.min(mult*10, 400), 'sine', 0.15, 0.1, 800); 
+            let base = 350 + Math.min(mult * 5, 250); // 基础频率柔和
+            
+            // 播放 1级 -> 3级 -> 5级 (大和弦上扬)
+            this._playSynth({ type: 'sine', type2: 'triangle', freq: base, dur: 0.2, vol: 0.1, detune: 2 });
+            setTimeout(() => this._playSynth({ type: 'sine', type2: 'triangle', freq: base * 1.25, dur: 0.2, vol: 0.1, detune: 2 }), 60);
+            setTimeout(() => this._playSynth({ type: 'sine', type2: 'triangle', freq: base * 1.5, dur: 0.4, vol: 0.12, detune: 2 }), 120);
         },
+
+        // 掉入虚空扣分：低沉的失落音
         rewardBad() { 
             let now = Date.now(); if(now - this.lastRewardBadTime < 40) return; this.lastRewardBadTime = now;
-            this.playNoise(0.4, 0.4); this.playTone(100, 'square', 0.4, 0.1, 50); 
+            this._playSynth({ type: 'triangle', type2: 'sine', freq: 120, slideFreq: 80, slideTime: 0.3, dur: 0.4, vol: 0.1, detune: 5 });
+            this.playNoise(0.2, 0.05); 
         }, 
+        
+        // 投球的柔和小水滴声
         drop() { 
             let now = Date.now(); if(now - this.lastDropTime < 30) return; this.lastDropTime = now;
-            this.playTone(600, 'triangle', 0.1, 0.03, 300); 
+            this._playSynth({ type: 'sine', freq: 500, slideFreq: 200, slideTime: 0.1, dur: 0.15, vol: 0.03 });
         },
+
+        // Jackpot：耀眼的渐强大和弦长音
         jackpot() { 
-            this.playTone(400, 'square', 0.2, 0.1, 800); setTimeout(()=>this.playTone(600, 'square', 0.2, 0.1, 1200), 200); setTimeout(()=>this.playTone(800, 'square', 0.5, 0.15, 2000), 400); 
+            let notes = [523.25, 659.25, 783.99, 1046.50]; // C5, E5, G5, C6
+            notes.forEach((f, i) => {
+                setTimeout(() => this._playSynth({ type: 'triangle', type2: 'sine', freq: f, dur: 0.3, vol: 0.12, detune: 3 }), i * 80);
+            });
+            // 结尾的重长音，充满获得感
+            setTimeout(() => {
+                this._playSynth({ type: 'sine', type2: 'triangle', freq: 1046.50, dur: 0.8, vol: 0.15, detune: 5 }); 
+                this._playSynth({ type: 'sine', freq: 523.25, dur: 0.8, vol: 0.1 }); // 根音托底
+            }, notes.length * 80);
         },
+
+        // 进入 Fever：引擎启动般平缓攀升，剔除刺耳锯齿波
         feverStart() { 
-            this.playTone(400, 'sawtooth', 1, 0.1, 800); setTimeout(()=>this.playTone(800, 'square', 1, 0.15, 1200), 500); 
+            this._playSynth({ type: 'triangle', type2: 'sine', freq: 300, slideFreq: 800, slideTime: 0.8, dur: 1.0, vol: 0.1, detune: 4 });
+            setTimeout(() => {
+                this._playSynth({ type: 'sine', type2: 'triangle', freq: 800, slideFreq: 1200, slideTime: 0.5, dur: 0.8, vol: 0.12, detune: -4 });
+            }, 500);
         },
-        ui() { this.playTone(500, 'square', 0.1, 0.05); },
+
+        // UI 按钮音效
+        ui() { this._playSynth({ type: 'sine', freq: 800, slideFreq: 1000, slideTime: 0.05, dur: 0.05, vol: 0.06 }); },
+
+        // 升级：充满成就感的三段式和弦上升
         upgrade() { 
-            this.playTone(300, 'square', 0.2, 0.1, 600); setTimeout(()=>this.playTone(600, 'square', 0.3, 0.1, 1200), 250); 
+            this._playSynth({ type: 'triangle', type2: 'sine', freq: 400, dur: 0.2, vol: 0.1, detune: 2 });
+            setTimeout(() => this._playSynth({ type: 'triangle', type2: 'sine', freq: 500, dur: 0.2, vol: 0.1, detune: 2 }), 120);
+            setTimeout(() => this._playSynth({ type: 'sine', type2: 'triangle', freq: 600, dur: 0.5, vol: 0.15, detune: 4 }), 240);
         }
     };
 
@@ -453,7 +529,7 @@
 
     let leftFlipper = { A: {x:0, y:0}, B: {x:0, y:0}, color: C_BAFFLE };
     let rightFlipper = { A: {x:0, y:0}, B: {x:0, y:0}, color: C_BAFFLE };
-    let centerFlipper = { A: {x:0, y:0}, B: {x:0, y:0}, color: '#fff', pivotX: 0, pivotY: 0 };
+    let centerFlipper = { A: {x:0, y:0}, color: '#fff', pivotX: 0, pivotY: 0 };
 
     const UPGRADE_THRESHOLDS = [100, 200, 500, 1000, 2000, 3000, 5000];
     
@@ -526,7 +602,6 @@
         container.appendChild(el); setTimeout(() => { if (el.parentNode) el.remove(); }, isJackpot ? 1500 : 800);
     }
 
-    // --- 核心修复：更安全的弹窗显示逻辑 ---
     function showAdPanel() {
         if (!uiLayer.classList.contains('hidden')) return; 
         
@@ -584,14 +659,13 @@
             statusText.style.color = "#ff003c";
             AudioSys.rewardGood(10); 
 
-            // --- 核心修复：防止升级面板和广告面板冲突隐藏 ---
             setTimeout(() => {
                 adPanel.classList.remove('show');
                 adPanel.classList.add('hidden');
-                uiLayer.classList.add('hidden'); // 先隐藏
+                uiLayer.classList.add('hidden'); 
                 
                 packetsLeft += 100;
-                updateHUD(); // 更新数据可能会触发升级，它会自动把 uiLayer 重新显示
+                updateHUD(); 
             }, 1500);
         }, 1200);
     });
@@ -599,7 +673,6 @@
     document.getElementById('btn-game-over').addEventListener('click', function() {
         AudioSys.ui();
         
-        // 核心修复：彻底关闭游戏状态
         currentState = STATE.GAMEOVER;
         
         adPanel.classList.remove('show'); adPanel.classList.add('hidden');
@@ -962,7 +1035,6 @@
             if (p.active && p.y > height) p.active = false; 
         }
 
-        // --- 核心修复：添加 uiLayer.classList.contains('hidden') 判定，阻止计时器内存泄漏重叠 ---
         if (packetsLeft <= 0 && activePacketsCount === 0 && !isWaitingForAd && uiLayer.classList.contains('hidden')) {
             isWaitingForAd = true;
             setTimeout(() => {
